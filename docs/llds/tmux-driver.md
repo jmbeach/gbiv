@@ -136,18 +136,26 @@ The cap is applied in the driver, not in the HTTP layer, so any future caller of
 send_keys(pane_id: &str, text: &str) → Result<()>
 ```
 
-Two-step invocation to keep text and Enter unambiguous:
+Two tmux invocations, one for the text and one for Enter. Each first takes the pane out of any tmux mode:
 
 ```
-tmux send-keys -t <pane_id> -l -- <text>
-tmux send-keys -t <pane_id> Enter
+tmux copy-mode -q -t <pane_id> ; send-keys -t <pane_id> -l -- <text>
+tmux copy-mode -q -t <pane_id> ; send-keys -t <pane_id> Enter
 ```
 
+The `;` is tmux's command separator, passed as its own argument (no shell is involved).
+
+- `copy-mode -q` leaves every mode the pane is in (copy, view, clock, tree) and does nothing when there is none. In copy mode, `send-keys` does not type: tmux runs whatever each character is bound to in the copy-mode key table. The text is lost, sometimes with a success exit code, and a binding that opens a prompt blocks the call until someone answers it.
+- The mode exit shares an invocation with the `send-keys` it protects, so tmux runs them back to back and the pane cannot enter a mode between them. Enter has its own mode exit because the pane can enter a mode between the two invocations.
+- A reader who has scrolled up in the pane is returned to the bottom and loses any selection.
 - `-l` is literal mode: tmux does not interpret key names like `Enter` or `C-c` inside `text`. A user message containing the word "Enter" stays as the word "Enter."
 - The trailing `--` ends option parsing so `text` starting with `-` is safe.
+- tmux treats a `;` at the end of an argument as a command separator and drops it. When `text` ends in `;`, the driver passes that last character as `\;`, which tmux delivers as a plain `;`. A `;` anywhere else needs no escaping.
 - The Enter keypress is a separate call so it cannot collide with the literal text.
 
-If the first call succeeds and the second fails, the pane has received the text but not the Enter. The driver surfaces this as `Err(TmuxError::SendKeysIncomplete)` so the HTTP layer can return a precise error.
+If the first invocation fails, the driver returns its error and does not send Enter: pressing it would submit whatever is already at the prompt.
+
+If the first invocation succeeds and the second fails, the pane has received the text but not the Enter. The driver surfaces this as `Err(TmuxError::SendKeysIncomplete)` so the HTTP layer can return a precise error.
 
 ## Error Surface
 
@@ -217,6 +225,7 @@ Everything else stays in its own module:
 |---|---|---|---|
 | tmux interface | `Command` exec | `tmux-rs` library, libtmux IPC | Matches the existing gbiv pattern; no third-party tmux deps; exec is fast enough for on-demand calls |
 | send-keys split | Two calls (text, then Enter) | One call with `Enter` appended | Eliminates accidental key-name interpretation in user-supplied text |
+| Pane in a tmux mode at send time | Leave the mode in the same invocation as each `send-keys` | `load-buffer` + `paste-buffer`; detect the mode and return an error; split the text into chunks | Delivery matters more than a reader's scroll position. Pasting keeps the scroll position, but needs Enter pasted as a raw carriage return, can be handled as a paste by the receiving program, and relies on tmux pasting into a pane that is in a mode. Returning an error lets a scrolled pane block the fleet, and the mode can change after the check. Chunks are lost the same way as whole text |
 | Targeting type | Pane ID for capture/send, window target only for list | Always accept either | Rules out "which pane?" ambiguity at the API surface |
 | Wrap handling | `-J` (join) | Leave wrapped | Commander reads logical lines, not screen lines |
 | ANSI handling | Strip (default) | `-e` to preserve | Commander parses plain text; ANSI is noise |
@@ -234,6 +243,9 @@ Everything else stays in its own module:
 | Pane was killed between `list_panes` and `capture_pane` | `capture_pane` returns `PaneNotFound` |
 | Window has zero panes (impossible in practice but listable) | `list_panes` returns empty `Vec`; Pane Locator handles |
 | `text` to `send_keys` is empty | Both calls run; pane receives a bare Enter. Acceptable — caller is responsible for not sending empty text |
+| Pane is in copy mode or another tmux mode when `send_keys` runs | The mode is exited and the text and Enter are delivered; the reader's scroll position and selection are lost |
+| Pane enters a mode between the text and Enter invocations | The Enter invocation exits the mode; Enter is delivered |
+| `text` ends in `;` (including `text` that is only `;`) | The final `;` is escaped and delivered |
 | `text` contains a NUL byte | tmux rejects; mapped to `TmuxError::Other` |
 | `text` contains newlines | Literal mode preserves them as `\n` characters in the pane buffer; tmux does not auto-press Enter for embedded newlines |
 | Very large `text` (>argv limit) | Exec fails with `E2BIG`; surfaced as `TmuxError::Other`. Higher layers may chunk if this matters; v1 does not |

@@ -1,5 +1,5 @@
 schema_version: 1
-last_updated: 2026-08-02
+last_updated: 2026-12-27
 
 # Taxonomy groups segments by domain within the single gbiv product.
 # Purely organizational.
@@ -93,7 +93,7 @@ arrows:
 
   tmux-driver:
     status: OK
-    sampled: 2026-06-28
+    sampled: 2026-12-27
     audited: null
     audited_sha: null
     blocks: [pane-locator, http-server]

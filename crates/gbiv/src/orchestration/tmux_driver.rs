@@ -254,24 +254,26 @@ pub fn capture_pane(
 
 // ---- send_keys ------------------------------------------------------------
 
+/// Leaves any tmux mode, then runs `send-keys` in the same tmux invocation. In
+/// copy mode, `send-keys` runs key bindings instead of typing.
+fn send_keys_args(pane_id: &str, keys: &[&str]) -> Vec<String> {
+    let mut args = vec!["copy-mode", "-q", "-t", pane_id, ";"];
+    args.extend(["send-keys", "-t", pane_id]);
+    args.extend(keys);
+    args.into_iter().map(String::from).collect()
+}
+
 fn send_text_args(pane_id: &str, text: &str) -> Vec<String> {
-    vec![
-        "send-keys".into(),
-        "-t".into(),
-        pane_id.into(),
-        "-l".into(),
-        "--".into(),
-        text.into(),
-    ]
+    // tmux drops a `;` that ends an argument, taking it as a command separator.
+    let text = match text.strip_suffix(';') {
+        Some(rest) => format!(r"{rest}\;"),
+        None => text.to_string(),
+    };
+    send_keys_args(pane_id, &["-l", "--", &text])
 }
 
 fn send_enter_args(pane_id: &str) -> Vec<String> {
-    vec![
-        "send-keys".into(),
-        "-t".into(),
-        pane_id.into(),
-        "Enter".into(),
-    ]
+    send_keys_args(pane_id, &["Enter"])
 }
 
 fn send_keys_with<R>(pane_id: &str, text: &str, run: R) -> Result<(), TmuxError>
@@ -284,7 +286,7 @@ where
     run(&send_enter_args(pane_id)).map_err(|_| TmuxError::SendKeysIncomplete(pane_id.to_string()))
 }
 
-// @spec TMX-DRV-021, TMX-DRV-022
+// @spec TMX-DRV-021, TMX-DRV-022, TMX-DRV-025, TMX-DRV-026, TMX-DRV-027
 pub fn send_keys(pane_id: &str, text: &str) -> Result<(), TmuxError> {
     send_keys_with(pane_id, text, |args| {
         let out = run_tmux(args)?;
@@ -469,12 +471,200 @@ mod tests {
     fn send_args_text_then_enter() {
         assert_eq!(
             send_text_args("%5", "hi there"),
-            vec!["send-keys", "-t", "%5", "-l", "--", "hi there"]
+            vec![
+                "copy-mode",
+                "-q",
+                "-t",
+                "%5",
+                ";",
+                "send-keys",
+                "-t",
+                "%5",
+                "-l",
+                "--",
+                "hi there"
+            ]
         );
         assert_eq!(
             send_enter_args("%5"),
-            vec!["send-keys", "-t", "%5", "Enter"]
+            vec![
+                "copy-mode",
+                "-q",
+                "-t",
+                "%5",
+                ";",
+                "send-keys",
+                "-t",
+                "%5",
+                "Enter"
+            ]
         );
+    }
+
+    // @spec TMX-DRV-026
+    #[test]
+    fn send_text_args_escapes_only_a_final_semicolon() {
+        for (text, expected) in [
+            ("done;", r"done\;"),
+            (";", r"\;"),
+            ("a;;", r"a;\;"),
+            (r"back\;", r"back\\;"),
+            ("a;b", "a;b"),
+            ("plain", "plain"),
+        ] {
+            let args = send_text_args("%5", text);
+            assert_eq!(args.last().unwrap(), expected, "text: {text:?}");
+        }
+    }
+
+    // @spec TMX-DRV-027
+    #[test]
+    fn send_keys_text_failure_does_not_issue_enter() {
+        let calls = std::cell::Cell::new(0);
+        let run = |_args: &[String]| {
+            calls.set(calls.get() + 1);
+            Err(TmuxError::Other("text boom".into()))
+        };
+        let err = send_keys_with("%5", "hi", run).unwrap_err();
+        assert_eq!(err, TmuxError::Other("text boom".into()));
+        assert_eq!(calls.get(), 1);
+    }
+
+    // ---- send_keys against a real tmux ----
+
+    /// A tmux server on its own socket, with one pane whose program writes the
+    /// raw bytes it receives to a file. The server is killed on drop.
+    struct ScratchTmux {
+        dir: tempfile::TempDir,
+    }
+
+    impl ScratchTmux {
+        const PANE: &'static str = "%0";
+
+        /// `None` when tmux is not installed.
+        fn start() -> Option<Self> {
+            if gbiv_core::tmux::tmux_available().is_err() {
+                eprintln!("skipping: tmux not found on PATH");
+                return None;
+            }
+            let scratch = Self {
+                dir: tempfile::TempDir::new().unwrap(),
+            };
+            let received = scratch.dir.path().join("received");
+            let ready = scratch.dir.path().join("ready");
+            let program = format!(
+                "stty raw -echo; : > '{}'; exec cat > '{}'",
+                ready.display(),
+                received.display()
+            );
+            scratch
+                .tmux(&["-f", "/dev/null", "new-session", "-d", "-s", "x", &program])
+                .unwrap();
+            // The vi table binds most letters, so plain text reliably hits it.
+            scratch
+                .tmux(&["set-option", "-g", "mode-keys", "vi"])
+                .unwrap();
+            wait_until("pane program to start", || {
+                ready.exists() && received.exists()
+            });
+            Some(scratch)
+        }
+
+        fn tmux<S: AsRef<std::ffi::OsStr>>(&self, args: &[S]) -> Result<String, TmuxError> {
+            let out = Command::new("tmux")
+                .env_remove("TMUX")
+                .arg("-S")
+                .arg(self.dir.path().join("s"))
+                .args(args)
+                .output()
+                .unwrap();
+            if out.status.success() {
+                Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+            } else {
+                Err(TmuxError::Other(
+                    String::from_utf8_lossy(&out.stderr).into_owned(),
+                ))
+            }
+        }
+
+        fn enter_copy_mode(&self) {
+            self.tmux(&["copy-mode", "-t", Self::PANE]).unwrap();
+            assert_eq!(self.pane_in_mode(), "1");
+        }
+
+        fn pane_in_mode(&self) -> String {
+            self.tmux(&["display-message", "-p", "-t", Self::PANE, "#{pane_in_mode}"])
+                .unwrap()
+        }
+
+        fn assert_receives(&self, expected: &str) {
+            let path = self.dir.path().join("received");
+            wait_until(&format!("pane to receive {expected:?}"), || {
+                std::fs::read_to_string(&path).unwrap() == expected
+            });
+        }
+    }
+
+    impl Drop for ScratchTmux {
+        fn drop(&mut self) {
+            let _ = self.tmux(&["kill-server"]);
+        }
+    }
+
+    fn wait_until(what: &str, done: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !done() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    // @spec TMX-DRV-025
+    #[test]
+    fn send_keys_delivers_to_a_pane_in_copy_mode() {
+        // "hello world" is lost with a success exit code when typed into copy
+        // mode; the "D" in "LLD" leaves copy mode midway and makes tmux fail.
+        for text in ["hello world", "approve the LLD and go on"] {
+            let Some(tmux) = ScratchTmux::start() else {
+                return;
+            };
+            tmux.enter_copy_mode();
+            send_keys_with(ScratchTmux::PANE, text, |args| tmux.tmux(args).map(|_| ())).unwrap();
+            tmux.assert_receives(&format!("{text}\r"));
+            assert_eq!(tmux.pane_in_mode(), "0");
+        }
+    }
+
+    // @spec TMX-DRV-025
+    #[test]
+    fn send_keys_delivers_enter_when_copy_mode_starts_after_the_text() {
+        let Some(tmux) = ScratchTmux::start() else {
+            return;
+        };
+        send_keys_with(ScratchTmux::PANE, "hello world", |args| {
+            tmux.tmux(args)?;
+            if !args.iter().any(|a| a == "Enter") {
+                tmux.enter_copy_mode();
+            }
+            Ok(())
+        })
+        .unwrap();
+        tmux.assert_receives("hello world\r");
+    }
+
+    // @spec TMX-DRV-026
+    #[test]
+    fn send_keys_delivers_a_final_semicolon() {
+        for text in ["done;", ";", r"back\;"] {
+            let Some(tmux) = ScratchTmux::start() else {
+                return;
+            };
+            send_keys_with(ScratchTmux::PANE, text, |args| tmux.tmux(args).map(|_| ())).unwrap();
+            tmux.assert_receives(&format!("{text}\r"));
+        }
     }
 
     // @spec TMX-DRV-022
