@@ -541,9 +541,14 @@ mod tests {
     impl ScratchTmux {
         const PANE: &'static str = "%0";
 
-        /// `None` when tmux is not installed.
+        /// `None` when tmux is not installed. Panics instead in CI, where a
+        /// skipped test would be reported as a pass.
         fn start() -> Option<Self> {
             if gbiv_core::tmux::tmux_available().is_err() {
+                assert!(
+                    std::env::var_os("CI").is_none(),
+                    "tmux must be installed in CI"
+                );
                 eprintln!("skipping: tmux not found on PATH");
                 return None;
             }
@@ -635,6 +640,38 @@ mod tests {
             send_keys_with(ScratchTmux::PANE, text, |args| tmux.tmux(args).map(|_| ())).unwrap();
             tmux.assert_receives(&format!("{text}\r"));
             assert_eq!(tmux.pane_in_mode(), "0");
+        }
+    }
+
+    // @spec TMX-DRV-025
+    #[test]
+    fn send_keys_delivers_to_a_pane_in_any_other_or_stacked_mode() {
+        const PANE: &str = ScratchTmux::PANE;
+        let view: &[&str] = &["run-shell", "-t", PANE, "echo output"];
+        let clock: &[&str] = &["clock-mode", "-t", PANE];
+        let tree: &[&str] = &["choose-tree", "-t", PANE];
+        let copy: &[&str] = &["copy-mode", "-t", PANE];
+        for (enter, modes) in [
+            (vec![view], "1 view-mode"),
+            (vec![clock], "1 clock-mode"),
+            (vec![tree], "1 tree-mode"),
+            (vec![copy, clock], "2 clock-mode"),
+        ] {
+            let Some(tmux) = ScratchTmux::start() else {
+                return;
+            };
+            for command in enter {
+                tmux.tmux(command).unwrap();
+            }
+            let format = "#{pane_in_mode} #{pane_mode}";
+            assert_eq!(
+                tmux.tmux(&["display-message", "-p", "-t", PANE, format])
+                    .unwrap(),
+                modes
+            );
+            send_keys_with(PANE, "hello world", |args| tmux.tmux(args).map(|_| ())).unwrap();
+            tmux.assert_receives("hello world\r");
+            assert_eq!(tmux.pane_in_mode(), "0", "started in: {modes}");
         }
     }
 

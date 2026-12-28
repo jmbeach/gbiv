@@ -145,7 +145,7 @@ tmux copy-mode -q -t <pane_id> ; send-keys -t <pane_id> Enter
 
 The `;` is tmux's command separator, passed as its own argument (no shell is involved).
 
-- `copy-mode -q` leaves every mode the pane is in (copy, view, clock, tree) and does nothing when there is none. In copy mode, `send-keys` does not type: tmux runs whatever each character is bound to in the copy-mode key table. The text is lost, sometimes with a success exit code, and a binding that opens a prompt blocks the call until someone answers it.
+- `copy-mode -q` leaves every mode the pane is in (copy, view, clock, tree) and does nothing when there is none. It needs tmux 3.1c or newer; tmux 3.1 rejects the flag, which fails every send. In copy mode, `send-keys` does not type: tmux runs whatever each character is bound to in the copy-mode key table. The text is lost, sometimes with a success exit code, and a binding that opens a prompt blocks the call until someone answers it.
 - The mode exit shares an invocation with the `send-keys` it protects, so tmux runs them back to back and the pane cannot enter a mode between them. Enter has its own mode exit because the pane can enter a mode between the two invocations.
 - A reader who has scrolled up in the pane is returned to the bottom and loses any selection.
 - `-l` is literal mode: tmux does not interpret key names like `Enter` or `C-c` inside `text`. A user message containing the word "Enter" stays as the word "Enter."
