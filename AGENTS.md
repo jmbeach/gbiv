@@ -55,10 +55,15 @@ This project tracks tasks in `backlog/backlog.md` with
 [VAT](https://github.com/jmbeach/vat). Use the `vat` commands below to change
 a task's ID or status instead of editing its `[...]` markers by hand.
 
+`backlog/` is a separate git repo, `jmbeach/gbiv-backlog`, and this repo ignores
+it. If it is missing, clone it to `backlog/`. Don't run `vat init`, which would
+start a second, unconnected backlog.
+
 ### Adding a task
 
 Add a one-line `- ` bullet above the first `---` line that follows the file's
-frontmatter, without an ID. Keep the title to 120 characters or fewer, not counting `[...]` tags; `vat sync` rejects longer ones and changes nothing.
+frontmatter, without an ID. Keep the title to 120 characters or fewer, not
+counting `[...]` tags; `vat sync` rejects longer ones and changes nothing.
 Put any further detail on indented lines directly under the bullet:
 
 ```
@@ -83,4 +88,7 @@ Read the bullet and its item file, if it has one, before starting.
   and unblocks tasks that were waiting on it.
 
 `vat start` needs your name set once: `vat config set user.name <name>`.
-VAT never runs git, so commit backlog changes yourself.
+The `vat` command never runs git. After using it, commit and push from inside
+`backlog/` (`git -C backlog ...`); others can't see a claim until it is pushed.
+The `vat` skill commits and pushes for you, but only when `backlog/` has no
+uncommitted or unpushed changes.
