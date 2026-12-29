@@ -66,6 +66,8 @@ manifest, not a package), so `cargo install --path .` will not work —
 point cargo at the `crates/gbiv` package directly. The crates.io install
 above is unaffected.
 
+`gbiv fleet send` needs tmux 3.1c or newer.
+
 ## Usage
 
 ### Initialize a repository
