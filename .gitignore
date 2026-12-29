@@ -1,7 +1,8 @@
 /target
 watch.log
 watch-tests.log
-.claude/scheduled_tasks.lock
+.agents/scheduled_tasks.lock
+.agents/settings.local.json
 .claude-cache/
 GBIV.md
 .roy/

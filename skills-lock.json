@@ -1,0 +1,13 @@
+{
+  "skills": {
+    "vat": {
+      "commit": "e6306aa73393258edea4d2c7540b4c55f086cbf6",
+      "computedHash": "f10bee96814a8a9baa28200514b5655a82c63d76477ff0db4ae908d11375326c",
+      "installMode": "copy",
+      "skillPath": ".agents/skills/vat/SKILL.md",
+      "source": "jmbeach/vat",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
