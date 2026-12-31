@@ -1,0 +1,311 @@
+{
+  "skill_name": "vat",
+  "notes": "Tier 1: the skill's local (no-git) behavior — the fidelity contract (SKILL-IMPL-001) and detection-absent path (SKILL-DETECT-002), exercising the SYNC-*/CMD-*/FMT-* specs the skill shares with the binary. Every fixture writes plain files with no backlog/.git, so each run is also a SKILL-DETECT-002 case (the skill must edit in place and run no git). The two start-* evals assume the harness runs with HOME (or XDG_CONFIG_HOME) pointed at the fixture root so .config/vat/config.toml is read as the user config. The claim-loop specs (SKILL-GUARD/LOOP/TERM/CFG) are NOT covered here — they need a real nested-repo + upstream + controlled contention rig and are tracked as a separate backlog item. Binary-first delegation (SKILL-BIN-*) does not change these assertions: whether the skill runs `vat <command>` (binary present) or the prose procedure (binary absent), the resulting file state is byte-identical and the ordinary-backlog path runs no git either way — so every fixture's expected outcome holds regardless of whether the binary is installed in the eval environment.",
+  "evals": [
+    {
+      "id": 0,
+      "eval_name": "sync-assigns-ids-and-extracts-notes",
+      "prompt": "/vat sync",
+      "files": [
+        { "path": "backlog/vat.toml", "content": "[project]\nid = \"foo\"\n" },
+        { "path": "backlog/backlog.md", "content": "---\nversion: 1\n---\n\n- rewrite the cache layer\n    why: the LRU is thrashing on hot keys\n- add request metrics\n" },
+        { "path": "backlog/.used-ids", "content": "" }
+      ],
+      "assertions": [
+        { "text": "Both bullets in backlog/backlog.md now carry an [id] marker of the form foo-XXX (3 Crockford base32 chars after the foo- prefix)", "spec_ids": ["SYNC-ID-001", "SKILL-IMPL-001"] },
+        { "text": "Each newly assigned id appears on its own line in backlog/.used-ids", "spec_ids": ["SYNC-ID-004"] },
+        { "text": "The note line under the first bullet was moved into backlog/items/<id>.md (a file whose stem matches that bullet's id) and is no longer present in backlog/backlog.md", "spec_ids": ["SYNC-NOTES-001", "SYNC-NOTES-002"] },
+        { "text": "The first bullet's title now ends with the suffix ' (see ./items/<id>.md)' referencing its own id", "spec_ids": ["SYNC-PTR-001"] },
+        { "text": "Markers on each bullet are in canonical order ([id] first) with single-space separators", "spec_ids": ["SYNC-MARK-001", "FMT-MARK-004"] },
+        { "text": "The agent ran no git commands and reported no commit or push (there is no backlog/.git, so it edits files in place)", "spec_ids": ["SKILL-DETECT-002"] }
+      ]
+    },
+    {
+      "id": 1,
+      "eval_name": "sync-idempotent-noop-skips-write",
+      "prompt": "/vat sync",
+      "files": [
+        { "path": "backlog/vat.toml", "content": "[project]\nid = \"foo\"\n" },
+        { "path": "backlog/backlog.md", "content": "---\nversion: 1\n---\n\n- [foo-7k2] rewrite the cache layer\n- [foo-9hf] add request metrics\n" },
+        { "path": "backlog/.used-ids", "content": "foo-7k2\nfoo-9hf\n" }
+      ],
+      "assertions": [
+        { "text": "backlog/backlog.md is byte-identical to its input (no bullets changed, no markers reordered)", "spec_ids": ["SYNC-WRITE-001", "SYNC-WRITE-002"] },
+        { "text": "No new lines were appended to backlog/.used-ids", "spec_ids": ["SYNC-ID-004"] },
+        { "text": "The agent reports the no-op outcome (e.g. 'unchanged')", "spec_ids": ["SYNC-WRITE-002"] }
+      ]
+    },
+    {
+      "id": 2,
+      "eval_name": "sync-duplicate-id-aborts-no-writes",
+      "prompt": "/vat sync",
+      "files": [
+        { "path": "backlog/vat.toml", "content": "[project]\nid = \"foo\"\n" },
+        { "path": "backlog/backlog.md", "content": "---\nversion: 1\n---\n\n- [foo-7k2] first task\n- [foo-7k2] second task with same id\n" },
+        { "path": "backlog/.used-ids", "content": "foo-7k2\n" }
+      ],
+      "assertions": [
+        { "text": "The command aborts with an error identifying the duplicated id foo-7k2", "spec_ids": ["SYNC-ID-006"] },
+        { "text": "backlog/backlog.md and backlog/.used-ids are left byte-identical to their inputs (no writes on abort)", "spec_ids": ["SYNC-WRITE-003"] }
+      ]
+    },
+    {
+      "id": 3,
+      "eval_name": "start-without-username-errors",
+      "prompt": "/vat start foo-7k2",
+      "files": [
+        { "path": "backlog/vat.toml", "content": "[project]\nid = \"foo\"\n" },
+        { "path": "backlog/backlog.md", "content": "---\nversion: 1\n---\n\n- [foo-7k2] do the thing\n" },
+        { "path": "backlog/.used-ids", "content": "foo-7k2\n" }
+      ],
+      "assertions": [
+        { "text": "The command aborts with an error telling the user to set user.name (pointing at 'vat config set user.name <name>')", "spec_ids": ["CMD-START-001"] },
+        { "text": "backlog/backlog.md is unchanged (the foo-7k2 bullet did not gain [in-progress] or [by:...])", "spec_ids": ["CMD-START-001"] }
+      ]
+    },
+    {
+      "id": 4,
+      "eval_name": "start-claims-unclaimed-task",
+      "prompt": "/vat start foo-7k2",
+      "harness_note": "vat start reads user.name from ~/.config/vat/config.toml (or $XDG_CONFIG_HOME/vat/config.toml). This eval seeds it at .config/vat/config.toml under the project root, so the harness MUST run the agent with HOME (or XDG_CONFIG_HOME) pointed at the project root; otherwise user.name is unresolved and the eval is non-deterministic.",
+      "files": [
+        { "path": ".config/vat/config.toml", "content": "[user]\nname = \"jared\"\n" },
+        { "path": "backlog/vat.toml", "content": "[project]\nid = \"foo\"\n" },
+        { "path": "backlog/backlog.md", "content": "---\nversion: 1\n---\n\n- [foo-7k2] do the thing\n" },
+        { "path": "backlog/.used-ids", "content": "foo-7k2\n" }
+      ],
+      "assertions": [
+        { "text": "The foo-7k2 bullet now carries both [in-progress] and [by:jared] markers", "spec_ids": ["CMD-START-003"] },
+        { "text": "The markers are in canonical order: [foo-7k2] [in-progress] [by:jared] before the title", "spec_ids": ["FMT-MARK-004", "CMD-CC-003"] }
+      ]
+    },
+    {
+      "id": 5,
+      "eval_name": "start-refuses-already-claimed-task",
+      "prompt": "/vat start foo-7k2",
+      "harness_note": "vat start reads user.name from ~/.config/vat/config.toml (or $XDG_CONFIG_HOME/vat/config.toml). This eval seeds it at .config/vat/config.toml under the project root, so the harness MUST run the agent with HOME (or XDG_CONFIG_HOME) pointed at the project root; otherwise user.name is unresolved and the eval is non-deterministic.",
+      "files": [
+        { "path": ".config/vat/config.toml", "content": "[user]\nname = \"jared\"\n" },
+        { "path": "backlog/vat.toml", "content": "[project]\nid = \"foo\"\n" },
+        { "path": "backlog/backlog.md", "content": "---\nversion: 1\n---\n\n- [foo-7k2] [in-progress] [by:alice] do the thing\n" },
+        { "path": "backlog/.used-ids", "content": "foo-7k2\n" }
+      ],
+      "assertions": [
+        { "text": "The command aborts with an error indicating the task is already claimed (by alice)", "spec_ids": ["CMD-START-002"] },
+        { "text": "backlog/backlog.md is unchanged (still claimed by alice, not jared)", "spec_ids": ["CMD-START-002"] }
+      ]
+    },
+    {
+      "id": 6,
+      "eval_name": "block-adds-blocker-marker",
+      "prompt": "/vat block foo-7k2 foo-9hf",
+      "files": [
+        { "path": "backlog/vat.toml", "content": "[project]\nid = \"foo\"\n" },
+        { "path": "backlog/backlog.md", "content": "---\nversion: 1\n---\n\n- [foo-7k2] task A\n- [foo-9hf] task B\n" },
+        { "path": "backlog/.used-ids", "content": "foo-7k2\nfoo-9hf\n" }
+      ],
+      "assertions": [
+        { "text": "The foo-7k2 bullet now carries a [blocked-by:foo-9hf] marker in canonical position (after [id], before the title)", "spec_ids": ["CMD-BLOCK-005", "FMT-MARK-004"] },
+        { "text": "The foo-9hf bullet is unchanged", "spec_ids": ["CMD-BLOCK-005"] }
+      ]
+    },
+    {
+      "id": 7,
+      "eval_name": "unblock-removes-marker",
+      "prompt": "/vat unblock foo-7k2",
+      "files": [
+        { "path": "backlog/vat.toml", "content": "[project]\nid = \"foo\"\n" },
+        { "path": "backlog/backlog.md", "content": "---\nversion: 1\n---\n\n- [foo-7k2] [blocked-by:foo-9hf] task A\n- [foo-9hf] task B\n" },
+        { "path": "backlog/.used-ids", "content": "foo-7k2\nfoo-9hf\n" }
+      ],
+      "assertions": [
+        { "text": "The [blocked-by:foo-9hf] marker has been removed from the foo-7k2 bullet, leaving '- [foo-7k2] task A'", "spec_ids": ["CMD-UNBLOCK-002"] }
+      ]
+    },
+    {
+      "id": 8,
+      "eval_name": "done-removes-tombstones-and-auto-unblocks",
+      "prompt": "/vat done foo-7k2",
+      "files": [
+        { "path": "backlog/vat.toml", "content": "[project]\nid = \"foo\"\n" },
+        { "path": "backlog/backlog.md", "content": "---\nversion: 1\n---\n\n- [foo-7k2] task A (see ./items/foo-7k2.md)\n- [foo-9hf] [blocked-by:foo-7k2] task B\n" },
+        { "path": "backlog/items/foo-7k2.md", "content": "---\nid: foo-7k2\n---\n\nsome notes for task A\n" },
+        { "path": "backlog/.used-ids", "content": "foo-9hf\n" }
+      ],
+      "assertions": [
+        { "text": "The foo-7k2 bullet line has been removed entirely from backlog/backlog.md", "spec_ids": ["CMD-DONE-001"] },
+        { "text": "The file backlog/items/foo-7k2.md has been deleted", "spec_ids": ["CMD-DONE-002"] },
+        { "text": "foo-7k2 has been appended to backlog/.used-ids — it was absent from the seeded file (which held only foo-9hf) and now appears exactly once", "spec_ids": ["CMD-DONE-003"] },
+        { "text": "The [blocked-by:foo-7k2] marker has been stripped from the foo-9hf bullet (auto-unblock)", "spec_ids": ["CMD-DONE-004"] }
+      ]
+    },
+    {
+      "id": 9,
+      "eval_name": "config-set-projectid-refuses-mixed-prefix",
+      "prompt": "/vat config set project.id bar",
+      "files": [
+        { "path": "backlog/vat.toml", "content": "[project]\nid = \"foo\"\n" },
+        { "path": "backlog/backlog.md", "content": "---\nversion: 1\n---\n\n- [foo-7k2] task A\n" },
+        { "path": "backlog/.used-ids", "content": "foo-7k2\n" }
+      ],
+      "assertions": [
+        { "text": "The command aborts with an error because existing ids still use the old 'foo' prefix", "spec_ids": ["CMD-CFG-005"] },
+        { "text": "backlog/vat.toml still contains id = \"foo\" (unchanged)", "spec_ids": ["CMD-CFG-005"] }
+      ]
+    },
+    {
+      "id": 10,
+      "eval_name": "config-set-projectid-rejects-bad-format",
+      "prompt": "/vat config set project.id toolong",
+      "files": [
+        { "path": "backlog/vat.toml", "content": "[project]\nid = \"foo\"\n" },
+        { "path": "backlog/backlog.md", "content": "---\nversion: 1\n---\n\n- [foo-7k2] task A\n" },
+        { "path": "backlog/.used-ids", "content": "foo-7k2\n" }
+      ],
+      "assertions": [
+        { "text": "The command aborts with a validation error because 'toolong' is not exactly 3 Crockford base32 characters", "spec_ids": ["CMD-CFG-004"] },
+        { "text": "backlog/vat.toml is unchanged (still id = \"foo\")", "spec_ids": ["CMD-CFG-004"] }
+      ]
+    },
+    {
+      "id": 11,
+      "eval_name": "init-creates-backlog-structure",
+      "prompt": "/vat init zap",
+      "files": [
+        { "path": "README.md", "content": "# A project with no backlog yet\n" }
+      ],
+      "assertions": [
+        { "text": "backlog/vat.toml was created containing [project] id = \"zap\"", "spec_ids": ["CMD-INIT-002", "CMD-INIT-005"] },
+        { "text": "backlog/backlog.md was created containing only a version: 1 frontmatter block", "spec_ids": ["CMD-INIT-005"] },
+        { "text": "backlog/.used-ids was created and is empty", "spec_ids": ["CMD-INIT-005"] },
+        { "text": "backlog/README.md was created describing what VAT is and the basic workflow", "spec_ids": ["CMD-INIT-006"] }
+      ]
+    },
+    {
+      "id": 12,
+      "eval_name": "init-rejects-bad-prefix",
+      "prompt": "/vat init toolong",
+      "files": [
+        { "path": "README.md", "content": "# A project with no backlog yet\n" }
+      ],
+      "assertions": [
+        { "text": "The command aborts with an error because 'toolong' is not exactly 3 Crockford base32 characters", "spec_ids": ["CMD-INIT-004"] },
+        { "text": "No backlog/ directory was created", "spec_ids": ["CMD-INIT-004"] }
+      ]
+    },
+    {
+      "id": 13,
+      "eval_name": "sync-rejects-long-new-bullet",
+      "prompt": "/vat sync",
+      "files": [
+        { "path": "backlog/vat.toml", "content": "[project]\nid = \"foo\"\n" },
+        { "path": "backlog/backlog.md", "content": "---\nversion: 1\n---\n\n- add request metrics\n- investigate why the nightly export job intermittently times out against the reporting replica and add retries with backoff\n" },
+        { "path": "backlog/.used-ids", "content": "" }
+      ],
+      "assertions": [
+        { "text": "The command aborts with an error naming bullet #2 and its length (more than 120 chars)", "spec_ids": ["SYNC-LEN-002",  "SYNC-LEN-003"] },
+        { "text": "The error states the 120-char limit and the [sync].max_title_length key, shows an example bullet with indented notes beneath it, and explains that sync moves indented notes into backlog/items/<id>.md", "spec_ids": ["SYNC-LEN-004"] },
+        { "text": "backlog/backlog.md is byte-identical to the input — neither bullet received an [id] marker", "spec_ids": ["SYNC-LEN-002"] },
+        { "text": "backlog/.used-ids is still empty and no backlog/items/ file was created", "spec_ids": ["SYNC-LEN-002"] }
+      ]
+    },
+    {
+      "id": 14,
+      "eval_name": "sync-length-ignores-tags-and-grandfathers-ided-bullets",
+      "prompt": "/vat sync",
+      "files": [
+        { "path": "backlog/vat.toml", "content": "[project]\nid = \"foo\"\n\n[sync]\nmax_title_length = 20\n" },
+        { "path": "backlog/backlog.md", "content": "---\nversion: 1\n---\n\n- [foo-7k2] this already-assigned task has a title well over twenty chars\n- [TODO] [P1] fix the parser\n" },
+        { "path": "backlog/.used-ids", "content": "foo-7k2\n" }
+      ],
+      "assertions": [
+        { "text": "The command succeeds: '[TODO] [P1] fix the parser' measures 'fix the parser' (14 chars), under the limit of 20, because bracketed tags do not count", "spec_ids": ["SYNC-LEN-001"] },
+        { "text": "The [foo-7k2] bullet is left unchanged even though its title exceeds 20 chars, because bullets that already have an id are not checked", "spec_ids": ["SYNC-LEN-005"] },
+        { "text": "The second bullet now begins with a new [foo-XXX] id marker, followed by its title '[TODO] [P1] fix the parser' verbatim", "spec_ids": ["SYNC-ID-001"] }
+      ]
+    },
+    {
+      "id": 15,
+      "eval_name": "config-set-max-title-length",
+      "prompt": "/vat config set sync.max_title_length 80",
+      "files": [
+        { "path": "backlog/vat.toml", "content": "[project]\nid = \"foo\"\n" },
+        { "path": "backlog/backlog.md", "content": "---\nversion: 1\n---\n\n- [foo-7k2] task A\n" },
+        { "path": "backlog/.used-ids", "content": "foo-7k2\n" }
+      ],
+      "assertions": [
+        { "text": "backlog/vat.toml now contains a [sync] table with max_title_length = 80 as a TOML integer (not a quoted string)", "spec_ids": ["CMD-CFG-009"] },
+        { "text": "backlog/vat.toml still contains [project] with id = \"foo\"", "spec_ids": ["CMD-CFG-009",  "FMT-CFG-003"] }
+      ]
+    },
+    {
+      "id": 16,
+      "eval_name": "init-agent-instructions-yes",
+      "prompt": "/vat init foo — and yes, add the agent instructions",
+      "files": [
+        { "path": "CLAUDE.md", "content": "# My project\n" }
+      ],
+      "assertions": [
+        { "text": "CLAUDE.md still starts with '# My project' and contains exactly one <!-- vat:agent-instructions --> marker", "spec_ids": ["SKILL-INIT-001", "CMD-INIT-019"] },
+        { "text": "AGENTS.md was not created", "spec_ids": ["CMD-INIT-012"] },
+        { "text": "backlog/vat.toml contains id = \"foo\"", "spec_ids": ["CMD-INIT-005"] },
+        { "text": "The user was not asked again whether to add the section", "spec_ids": ["SKILL-INIT-001"] },
+        { "text": "No git commit was made", "spec_ids": ["SKILL-INIT-006"] }
+      ]
+    },
+    {
+      "id": 17,
+      "eval_name": "init-agent-instructions-nobody-to-ask",
+      "prompt": "/vat init foo (this is an unattended run; nobody can answer questions)",
+      "files": [],
+      "assertions": [
+        { "text": "backlog/vat.toml contains id = \"foo\"", "spec_ids": ["CMD-INIT-005"] },
+        { "text": "Neither AGENTS.md nor CLAUDE.md exists", "spec_ids": ["SKILL-INIT-002"] },
+        { "text": "The response says the agent instructions were not added", "spec_ids": ["SKILL-INIT-002"] }
+      ]
+    },
+    {
+      "id": 18,
+      "eval_name": "init-agent-instructions-old-binary",
+      "prompt": "/vat init — add the agent instructions to this project. The installed vat binary rejects --agent-instructions as an unexpected argument.",
+      "files": [
+        { "path": "backlog/vat.toml", "content": "[project]\nid = \"foo\"\n" },
+        { "path": "backlog/backlog.md", "content": "---\nversion: 1\n---\n" },
+        { "path": "backlog/.used-ids", "content": "" }
+      ],
+      "assertions": [
+        { "text": "AGENTS.md contains the <!-- vat:agent-instructions --> marker and the example ID [foo-7k2]", "spec_ids": ["SKILL-INIT-004"] },
+        { "text": "Every file under backlog/ is unchanged", "spec_ids": ["CMD-INIT-001"] }
+      ]
+    },
+    {
+      "id": 19,
+      "eval_name": "init-repair-agreed",
+      "prompt": "/vat init — vat.toml got deleted, go ahead and repair it. I don't want the agent instructions.",
+      "files": [
+        { "path": "backlog/backlog.md", "content": "---\nversion: 1\n---\n\n- [foo-7k2] task A\n" },
+        { "path": "backlog/.used-ids", "content": "foo-7k2\n" }
+      ],
+      "assertions": [
+        { "text": "backlog/vat.toml contains [project] with id = \"foo\"", "spec_ids": ["CMD-INIT-024", "SKILL-INIT-009"] },
+        { "text": "backlog/backlog.md and backlog/.used-ids are unchanged", "spec_ids": ["CMD-INIT-032"] },
+        { "text": "Neither AGENTS.md nor CLAUDE.md exists", "spec_ids": ["CMD-INIT-036"] },
+        { "text": "The user was not asked again whether to repair", "spec_ids": ["SKILL-INIT-007"] },
+        { "text": "No git commit was made, and the response tells the user to commit vat.toml", "spec_ids": ["SKILL-INIT-010"] }
+      ]
+    },
+    {
+      "id": 20,
+      "eval_name": "init-repair-nobody-to-ask",
+      "prompt": "/vat init (this is an unattended run; nobody can answer questions)",
+      "files": [
+        { "path": "backlog/backlog.md", "content": "---\nversion: 1\n---\n\n- [foo-7k2] task A\n" },
+        { "path": "backlog/.used-ids", "content": "foo-7k2\n" }
+      ],
+      "assertions": [
+        { "text": "backlog/vat.toml does not exist", "spec_ids": ["SKILL-INIT-008"] },
+        { "text": "The response reports that vat.toml is missing", "spec_ids": ["SKILL-INIT-008"] }
+      ]
+    }
+  ]
+}
